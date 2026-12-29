@@ -23,6 +23,7 @@
 import json
 import ast
 import logging
+import math
 import os
 import secrets
 import sys
@@ -32,7 +33,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, BasicAuth
 from dotenv import load_dotenv
-from nexios import NexiosApp
+from nexios import MakeConfig, NexiosApp
 from nexios.http import Request, Response
 
 from utils.database import Database, DatabaseError
@@ -116,7 +117,7 @@ DISCORD_API = "https://discord.com/api/v10"
 
 # Initialize app
 app = NexiosApp(
-    debug=DEBUG,
+    config=MakeConfig({"debug": DEBUG}),
     title="LMU Times Bot Backend",
     version="0.1.0"
 )
@@ -175,9 +176,8 @@ async def get_discord_user_data(code):
 @app.get("/version")
 async def get_version(req: Request, res: Response):
     try:
-        with open("../VERSION", "r") as f:
-            version = f.read().strip()
-    except Exception as e:
+        version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError as e:
         logger.error("Error reading version file: %s", e)
         return res.json({"error": "Internal server error"}, status_code=500)
 
@@ -188,9 +188,16 @@ try:
     with open(_car_models_path, "r", encoding="utf-8") as _f:
         CAR_MODELS = json.load(_f)
     logger.info("Loaded %d car models", len(CAR_MODELS))
-except Exception as e:
+except (OSError, ValueError) as e:
     logger.error("Failed to load car_models.json: %s", e)
     CAR_MODELS = {}
+
+try:
+    with open(Path(__file__).parent / "car_classes.json", "r", encoding="utf-8") as f:
+        CAR_MODEL_CLASSES = json.load(f)
+except (OSError, ValueError):
+    logger.error("Failed to load car_classes.json")
+    CAR_MODEL_CLASSES = {}
 
 
 @app.get("/car-models")
@@ -247,9 +254,37 @@ async def get_leaderboard(req: Request, res: Response, track: str):
     return res.json(leaderboard_to_response(leaderboard))
 
 
+@app.get("/simgrid/leaderboards")
+async def get_simgrid_leaderboards(req: Request, res: Response):
+    try:
+        return res.json(await database.get_simgrid_events(req.state.user[1]))
+    except DatabaseError:
+        return res.json({"error": "Internal server error"}, status_code=500)
+
+
+@app.post("/simgrid/{event_id}/submit")
+async def submit_simgrid_time(req: Request, res: Response, event_id: int):
+    return await _submit_time(req, res, event_id=event_id)
+
+
 @app.post("/leaderboard/{track}/submit")
 async def submit_time(req: Request, res: Response, track: str):
+    return await _submit_time(req, res, track=track)
+
+
+async def _submit_time(req, res, track=None, event_id=None):
     request_id = uuid.uuid4().hex[:12]
+    simgrid_event = None
+    if event_id is not None:
+        try:
+            simgrid_event = await database.get_simgrid_event(int(event_id))
+        except (ValueError, DatabaseError):
+            return res.json({"error": "Invalid event"}, status_code=400)
+        if not simgrid_event:
+            return res.json({"error": "Event not found"}, status_code=404)
+        if not simgrid_event['configured']:
+            return res.json({"error": "Round is no longer active"}, status_code=409)
+        track = simgrid_event['track']
     if not track:
         logger.warning("[%s] Rejected submit with missing track", request_id)
         return res.json({"error": "Track parameter required"}, status_code=400)
@@ -341,6 +376,9 @@ async def submit_time(req: Request, res: Response, track: str):
         )
         return res.json({"error": "All time values must be numbers"}, status_code=400)
 
+    if not all(math.isfinite(value) for value in (lap_time, sector1, sector2)):
+        return res.json({"error": "All time values must be finite"}, status_code=400)
+
     # Validate lap_time is positive
     if lap_time <= 0:
         logger.warning("[%s] Rejected submit with non-positive lap: %.3f", request_id, lap_time)
@@ -394,32 +432,55 @@ async def submit_time(req: Request, res: Response, track: str):
                 sector3,
             )
 
-    try:
-        leaderboard = await database.get_leaderboard(track)
-    except DatabaseError as e:
-        logger.error("[%s] Database error fetching leaderboard: %s", request_id, e)
-        return res.json({"error": "Internal server error"}, status_code=500)
+    if simgrid_event:
+        if body.get("race_id") != simgrid_event["race_id"]:
+            return res.json({"error": "The active round has changed"}, status_code=409)
+        class_ids = {"GT3": 0, "LMGT3": 0, "GTE": 1, "LMP3": 2, "LMP2": 3,
+                     "LMP2_ELMS": 4, "LMP2_UNRESTRICTED": 4, "HYPER": 5, "HYPERCAR": 5, "INNOVATIVE": 6}
+        if class_ids.get(car_class.strip().upper()) not in simgrid_event["classes"]:
+            return res.json({"error": "Car class is not eligible for this event"}, status_code=400)
+        if class_ids.get(car_class.strip().upper()) not in CAR_MODEL_CLASSES.get(car.strip(), []):
+            return res.json({"error": "Car model does not match the submitted class"}, status_code=400)
+        class_names = {0: "GT3", 1: "GTE", 2: "LMP3", 3: "LMP2", 4: "LMP2_ELMS", 5: "Hypercar", 6: "Innovative"}
+        car_class = class_names[class_ids[car_class.strip().upper()]]
+        leaderboard = True
+    else:
+        try:
+            leaderboard = await database.get_leaderboard(track)
+        except DatabaseError as e:
+            logger.error("[%s] Database error fetching leaderboard: %s", request_id, e)
+            return res.json({"error": "Internal server error"}, status_code=500)
 
     if not leaderboard:
         logger.warning("[%s] Rejected submit for missing leaderboard: track='%s'", request_id, track)
         return res.json({"error": "Leaderboard not found"}, status_code=404)
 
+    weather_values = {}
+    for key in ("weather_wetness", "air_temperature"):
+        value = time_data.get(key)
+        if value is not None:
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                return res.json({"error": f"{key} must be a number"}, status_code=400)
+            if not math.isfinite(value) or (key == "weather_wetness" and not 0 <= value <= 1):
+                return res.json({"error": f"Invalid {key}"}, status_code=400)
+            weather_values[key] = value
+
     time_data = {
         "lap": lap_time,
         "sector1": sector1,
-        "sector2": sector2
+        "sector2": sector2,
+        **weather_values,
     }
 
     try:
-        result = await database.submit_lap_time(
-            track,
-            user[1],
-            driver_name.strip(),
-            car.strip(),
-            car_class.strip(),
-            time_data,
-            request_id=request_id,
-        )
+        if simgrid_event:
+            result = await database.submit_simgrid_lap(simgrid_event, user[1], driver_name.strip(), car.strip(), car_class.strip(), time_data)
+        else:
+            result = await database.submit_lap_time(
+                track, user[1], driver_name.strip(), car.strip(), car_class.strip(), time_data, request_id=request_id
+            )
     except DatabaseError as e:
         logger.error("[%s] Database error submitting lap time: %s", request_id, e)
         return res.json({"error": "Internal server error"}, status_code=500)

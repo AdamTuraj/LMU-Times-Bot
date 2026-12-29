@@ -35,6 +35,8 @@ ROUTES = {
     "/leaderboards": {"limiter": "general", "auth": False},
     "/leaderboard/{track}": {"limiter": "general", "auth": False},
     "/leaderboard/{track}/submit": {"limiter": "submit", "auth": True},
+    "/simgrid/leaderboards": {"limiter": "general", "auth": True},
+    "/simgrid/{event_id}/submit": {"limiter": "submit", "auth": True},
     "/user": {"limiter": "general", "auth": True},
     "/user/logout": {"limiter": "auth", "auth": True},
     "/discord": {"limiter": "auth", "auth": False},

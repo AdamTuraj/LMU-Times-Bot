@@ -41,6 +41,9 @@ env/
 .env
 .env.local
 *.env
+/token.txt
+.simgrid-token
+.simgrid-token-*
 
 # Logs
 *.log
@@ -65,3 +68,8 @@ Thumbs.db
 
 # Icon files
 *.ico
+!Recorder/resources/app.ico
+
+# Local Rust build tools and artifacts
+/.build-tools/
+/Recorder/target/

@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 import logging
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -200,6 +201,16 @@ async def reload_cogs(interaction: discord.Interaction) -> None:
         return
 
     await interaction.response.defer(ephemeral=True)
+
+    # Cogs import UI helpers directly from utils.weather_menu. Reloading only
+    # the cog leaves that module cached and can hide newly added menu classes.
+    weather_module = sys.modules.get("utils.weather_menu")
+    if weather_module is not None:
+        try:
+            importlib.reload(weather_module)
+        except Exception as error:
+            await interaction.followup.send(f"Could not refresh weather menus: {error}", ephemeral=True)
+            return
     
     reloaded = []
     failed = []

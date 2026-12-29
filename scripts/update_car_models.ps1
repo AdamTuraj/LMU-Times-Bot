@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 
 $scriptDir = $PSScriptRoot
 $carModelsPath = Join-Path $scriptDir '..\Backend\car_models.json'
+$carClassesPath = Join-Path $scriptDir '..\Backend\car_classes.json'
 $apiUrl = 'http://localhost:6397/rest/sessions/getAllVehicles'
 
 # --- 1. Fetch vehicle data from API ---
@@ -28,6 +29,13 @@ if (-not (Test-Path $carModelsPath)) {
 }
 
 $carModels = Get-Content -Path $carModelsPath -Raw | ConvertFrom-Json
+$existingCarClasses = @{}
+if (Test-Path $carClassesPath) {
+    $classData = Get-Content -Path $carClassesPath -Raw | ConvertFrom-Json
+    foreach ($property in $classData.PSObject.Properties) {
+        $existingCarClasses[$property.Name] = @($property.Value)
+    }
+}
 
 # Build reverse map: car name -> old sig
 $existingNames = @{}  # carName -> oldSig
@@ -219,6 +227,54 @@ foreach ($key in ($newMap.Keys | Sort-Object { $newMap[$_] })) {
     $sorted[$key] = $newMap[$key]
 }
 
+# Refresh model class IDs alongside signatures. Keep the existing class map for
+# vehicles the API does not classify, such as the pace car or retained aliases.
+$classIdsByName = @{
+    'GT3' = 0; 'LMGT3' = 0
+    'GTE' = 1
+    'LMP3' = 2
+    'LMP2' = 3
+    'LMP2_ELMS' = 4; 'LMP2_UNRESTRICTED' = 4
+    'HYPER' = 5; 'HYPERCAR' = 5
+    'INNOVATIVE' = 6
+}
+$classMap = @{}
+foreach ($sig in $newMap.Keys) {
+    if (-not $sigInfo.ContainsKey($sig)) { continue }
+    $carName = $newMap[$sig]
+    $ids = @()
+    foreach ($rawClass in @($sigInfo[$sig].Classes)) {
+        if ($null -eq $rawClass) { continue }
+        $className = ([string]$rawClass).Trim().ToUpperInvariant().Replace(' ', '_')
+        if ($className -match '^\d+$') {
+            $classId = [int]$className
+            if ($classId -in 0..6) { $ids += $classId }
+        } elseif ($classIdsByName.ContainsKey($className)) {
+            $ids += $classIdsByName[$className]
+        }
+    }
+    if ($ids.Count -gt 0) {
+        $classMap[$carName] = @(@($classMap[$carName]) + $ids | Sort-Object -Unique)
+    }
+}
+foreach ($carName in @($sorted.Values | Sort-Object -Unique)) {
+    if (-not $classMap.ContainsKey($carName) -and $existingCarClasses.ContainsKey($carName)) {
+        $classMap[$carName] = $existingCarClasses[$carName]
+    } elseif (-not $classMap.ContainsKey($carName) -and $carName -ne 'Pace Car') {
+        Write-Host "  No supported class found for '$carName'; add it to car_classes.json before accepting event laps." -ForegroundColor Yellow
+    }
+}
+$sortedClasses = [ordered]@{}
+foreach ($carName in ($classMap.Keys | Sort-Object)) {
+    $sortedClasses[$carName] = @($classMap[$carName])
+}
+$classesJson = $sortedClasses | ConvertTo-Json -Depth 2
+[System.IO.File]::WriteAllText(
+    $carClassesPath,
+    $classesJson,
+    [System.Text.UTF8Encoding]::new($false)
+)
+
 $json = $sorted | ConvertTo-Json -Depth 1
 
 # Write UTF-8 without BOM to match typical JSON files
@@ -231,3 +287,5 @@ $json = $sorted | ConvertTo-Json -Depth 1
 Write-Host ""
 Write-Host "Updated $carModelsPath" -ForegroundColor Green
 Write-Host "  Total entries: $($sorted.Count)"
+Write-Host "Updated $carClassesPath" -ForegroundColor Green
+Write-Host "  Models with allowed classes: $($sortedClasses.Count)"

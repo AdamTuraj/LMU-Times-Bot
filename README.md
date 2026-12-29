@@ -2,6 +2,24 @@
 
 A timing system for Le Mans Ultimate (LMU) that records lap times with a Discord bot to display the leaderboard.
 
+## Events and championships
+
+The bot owner uses `/event set_token` to enter a GridOS community token in a private modal. The bot uses the operating system's credential store when available. On headless hosts without a keyring backend it writes an ignored `Discord_Bot/.simgrid-token` file with owner-only permissions on Unix. Set `SIMGRID_TOKEN_FILE` to use a different protected location. Restrict access to that location and its parent directory to the bot account.
+
+Event managers use `/event import` to import an LMU championship or `/event create` to build a manual event. Choose separate event and announcement channels, allowed classes and the fixed-setup requirement. The round editor shows the selected round, track and current conditions. Use Edit weather to choose weather and grip from dropdowns and enter temperature and rain in a form. Each round starts with the previous round's settings and must be reviewed and saved. The import or create action appears on the final round, and the event is only stored after it is selected. Cancel asks for confirmation. Use `/event edit` to open event settings, classes, channels, rounds and weather, and `/event status` to enable or disable submissions and announcements. GridOS controls imported round changes.
+
+Manual series can use scheduled UTC start times and a required UTC end time, or manual switching with `/event advance`. Advance moves one round forward in manually controlled series. Scheduled series advance automatically. The `/event edit` menu includes settings, channels, classes, fixed setup, round details and weather. Use `/event finish` to close a manual event and `/event publish` to publish the generated information. Announcements are replaced at round changes and removed when events finish. Events can share channels, but only one event using those channels may be enabled at a time.
+
+Discord administrators manage event-admin roles, permanent records and the blacklist through `/admin`. The `/admin remove_times` command supports individual, track, class and full-leaderboard removal with confirmation. `/admin rename_user` changes permanent display names without altering event results.
+
+Event managers can use `/event delete` to remove a local SimGrid import or manual event. Confirmation removes its configuration, event laps and announcement. Permanent leaderboard records and the remote SimGrid championship are preserved.
+
+Update and restart the backend and Discord bot together when moving from the phase editor to fixed weather; the older bot expects phase-duration fields in announcements.
+
+The recorder offers cars in the allowed classes and tries to preselect the driver's registered SimGrid car when the Discord account can be matched. It applies the round's single weather setting across the practice session. Existing saved multi-phase settings retain their data, but only their first setting is used.
+
+Use `/times` in an event's command channel for its current round. Use `/my_times` with a track and class for your personal all-time best, or `/all_time` with a track and class to see the top ten across events. Permanent records show configured weather and measured track wetness and air temperature when available. On first startup, existing current lap rows are copied into the all-time table; previously deleted laps cannot be recovered. The backend and bot must share the database and have access to the SQL schemas and migrations in `sql/`. Back up the database before upgrading. Run `scripts/update_car_models.ps1` with LMU available to refresh model signatures and class mappings.
+
 ## Project Structure
 
 ```
@@ -9,6 +27,7 @@ LMU Times Bot/
 ├── Backend/        # API server for storing and retrieving timing data
 ├── Discord_Bot/    # Discord bot for interacting with timing data
 ├── Recorder/       # Application that captures lap times from LMU
+├── sql/            # Database schemas and migrations
 └── scripts/        # Build and setup scripts
 ```
 
@@ -51,18 +70,15 @@ The setup script will:
 
 ### 3. Recorder Executable Generation
 
-To build the Windows client-side recorder executable on a Windows machine:
-
-1. Place an ICO icon file named `icon.ico` in the project root directory
-   - **Note:** For best results, use a multi-size .ico file with sizes: 16, 24, 32, 48, 64, 128, 256. This can be done online with websites such as [aconvert](https://www.aconvert.com/icon/)
-2. Open PowerShell or Command Prompt in the project directory
-3. Run the build script:
+On Windows, install the Rust toolchain and its Windows build prerequisites. From the project root, build the recorder with the backend URL embedded:
 
 ```powershell
-.\scripts\build.bat
+.\scripts\build_recorder.ps1 -BackendUrl http://localhost:8000
 ```
 
-After entering the required configuration data, the recorder executable will be generated in the `Recorder\dist` directory.
+For a deployed server, replace the URL with its backend address. The script writes `Recorder\dist\LMU Times Recorder.exe` and replaces the previous build at that path. The LMU API defaults to `http://localhost:6397` and can be changed at build time with `-LmuUrl`. Use `-OutputPath` to choose a different executable location.
+
+When a fixed setup is required, a session-best lap observed during a custom or unreadable setup is not submitted after the default setup is restored. The recorder waits for a valid recovery reading and then for a faster lap. LMU supplies setup and lap data as separate snapshots, so a setup change between polls cannot be verified conclusively.
 
 ### 4. Systemd Services
 

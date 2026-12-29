@@ -25,10 +25,11 @@ import logging
 from typing import Any
 
 import matplotlib
-import matplotlib.pyplot as plt
-import pandas as pd
 
 matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -58,15 +59,19 @@ CLASS_COLORS = {
     "GTE": "#3a2a1a",
     "LMP3": "#2a1a3a",
     "LMP2": "#1a2a3a",
-    "Hyper": "#3a1a1a"
+    "LMP2 ELMS": "#1a2a3a",
+    "Hyper": "#3a1a1a",
+    "Innovative": "#3a3a1a",
 }
 
 CLASS_ALIASES = {
     "LMGT3": "GT3",
     "HYPERCAR": "Hyper",
     "HYPER": "Hyper",
-    "LMP2_ELMS": "LMP2",
-    "LMP2_UNRESTRICTED": "LMP2",
+    "LMP2_ELMS": "LMP2 ELMS",
+    "LMP2 ELMS": "LMP2 ELMS",
+    "LMP2_UNRESTRICTED": "LMP2 ELMS",
+    "INNOVATIVE": "Innovative",
 }
 
 
@@ -185,7 +190,7 @@ def format_data(data: list[dict[str, Any]], show_technical: bool = True) -> list
     return formatted
 
 
-def gen_image(data: list[list[Any]], show_technical: bool) -> io.BytesIO:
+def gen_image(data: list[list[Any]], show_technical: bool, *, extra_columns=None) -> io.BytesIO:
     logger.debug("Generating leaderboard image with %d entries", len(data))
     
     fastest_splits = _find_fastest_sectors(data)
@@ -194,18 +199,28 @@ def gen_image(data: list[list[Any]], show_technical: bool) -> io.BytesIO:
     car_classes = [row[-2] for row in data]
     table_data = [row[:-2] for row in data]
     
-    df = pd.DataFrame(table_data, columns=COLUMNS)
+    columns = list(COLUMNS)
+    widths = [0.04, 0.04, 0.17, 0.21, 0.09, 0.09, 0.09, 0.14, 0.13]
+    if extra_columns:
+        for title, values in extra_columns:
+            if len(values) != len(table_data):
+                raise ValueError("Extra column length must match the table")
+            columns.append(title)
+            widths.append(0.23)
+            for row, value in zip(table_data, values):
+                row.append(value)
+    df = pd.DataFrame(table_data, columns=columns)
 
     row_count = len(table_data) + 1
     row_height = 0.55
     fig_height = max(row_count * row_height, 2)
 
-    fig, ax = plt.subplots(figsize=(18, fig_height), dpi=150)
+    fig, ax = plt.subplots(figsize=(18 + 3 * len(extra_columns or []), fig_height), dpi=150)
     fig.patch.set_facecolor(BACKGROUND_COLOR)
     ax.set_facecolor(BACKGROUND_COLOR)
     ax.axis("off")
 
-    col_widths = [0.04, 0.04, 0.20, 0.24, 0.09, 0.09, 0.09, 0.11, 0.10]
+    col_widths = widths
 
     table = ax.table(
         cellText=df.values,

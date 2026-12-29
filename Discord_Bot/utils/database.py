@@ -21,6 +21,7 @@
 # SOFTWARE.
 
 import logging
+from pathlib import Path
 from typing import Any, Optional
 
 import aiosqlite
@@ -128,7 +129,63 @@ class Database:
                 )
             """)
 
+            for table in ("lap_times", "all_time_laps"):
+                async with self._conn.execute(f"PRAGMA table_info({table})") as cursor:
+                    columns = {row[1] for row in await cursor.fetchall()}
+                if columns:
+                    for name in ("weather_wetness", "air_temperature"):
+                        if name not in columns:
+                            try:
+                                await self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} REAL")
+                            except aiosqlite.OperationalError as e:
+                                if "duplicate column name" not in str(e).lower():
+                                    raise
+                    if table == "all_time_laps" and "configured_weather" not in columns:
+                        try:
+                            await self._conn.execute("ALTER TABLE all_time_laps ADD COLUMN configured_weather TEXT")
+                        except aiosqlite.OperationalError as e:
+                            if "duplicate column name" not in str(e).lower():
+                                raise
+            sql_dir = Path(__file__).resolve().parents[2] / "sql"
+            history_sql = (sql_dir / "lap_history.sql").read_text(encoding="utf-8")
+            await self._conn.executescript(history_sql)
+            simgrid_sql = (sql_dir / "simgrid_schema.sql").read_text(encoding="utf-8")
+            await self._conn.executescript(simgrid_sql)
+            async with self._conn.execute("PRAGMA table_info(manual_event_settings)") as cursor:
+                manual_columns = {row[1] for row in await cursor.fetchall()}
+            if "timezone_name" not in manual_columns:
+                await self._conn.execute("ALTER TABLE manual_event_settings ADD COLUMN timezone_name TEXT NOT NULL DEFAULT 'UTC'")
+            async with self._conn.execute("PRAGMA table_info(simgrid_events)") as cursor:
+                event_columns = {row[1] for row in await cursor.fetchall()}
+            if "weather_ready" not in event_columns:
+                try:
+                    await self._conn.execute("ALTER TABLE simgrid_events ADD COLUMN weather_ready INTEGER NOT NULL DEFAULT 0")
+                except aiosqlite.OperationalError as e:
+                    if "duplicate column name" not in str(e).lower():
+                        raise
+            for name, definition in (("enabled", "INTEGER NOT NULL DEFAULT 0"), ("announcement_race_id", "INTEGER")):
+                if name not in event_columns:
+                    try:
+                        await self._conn.execute(f"ALTER TABLE simgrid_events ADD COLUMN {name} {definition}")
+                        if name == "enabled":
+                            await self._conn.execute("UPDATE simgrid_events SET enabled=weather_ready")
+                        else:
+                            await self._conn.execute("UPDATE simgrid_events SET announcement_race_id=active_race_id WHERE announcement_message IS NOT NULL")
+                    except aiosqlite.OperationalError as e:
+                        if "duplicate column name" not in str(e).lower():
+                            raise
             await self._conn.commit()
+            async with self._conn.execute("PRAGMA index_list(simgrid_events)") as cursor:
+                indexes = await cursor.fetchall()
+            legacy_unique = False
+            for index in indexes:
+                if index[2]:
+                    async with self._conn.execute('PRAGMA index_info("' + index[1].replace('"', '""') + '")') as cursor:
+                        columns = [row[2] for row in await cursor.fetchall()]
+                    legacy_unique |= columns == ["command_channel"]
+            if legacy_unique:
+                await self._conn.executescript((sql_dir / "event_channel_migration.sql").read_text(encoding="utf-8"))
+            await self._conn.executescript((sql_dir / "event_channel_rules.sql").read_text(encoding="utf-8"))
             logger.debug("Database schema initialized")
         except aiosqlite.Error as e:
             logger.error("Failed to create database tables: %s", e)
@@ -361,7 +418,7 @@ class Database:
             logger.debug("Fetching lap times for track '%s'", track)
             async with self._conn.execute(
                 """
-                SELECT driver_name, car, class, lap_time, sector1, sector2
+                SELECT driver_name, car, class, lap_time, sector1, sector2, weather_wetness, air_temperature
                 FROM lap_times 
                 WHERE track = ? AND lap_time IS NOT NULL
                 ORDER BY lap_time ASC
@@ -377,12 +434,85 @@ class Database:
                         "lap_time": row[3],
                         "sector1": row[4],
                         "sector2": row[5],
+                        "weather_wetness": row[6],
+                        "air_temperature": row[7],
                     }
                     for row in rows
                 ]
         except aiosqlite.Error as e:
             logger.error("Error fetching lap times for track '%s': %s", track, e)
             raise DatabaseError(f"Error fetching lap times: {e}") from e
+
+    async def get_all_time_laps(self, track: Optional[str] = None, user_id: Optional[str] = None,
+                                car_class: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return stored personal records, optionally limited to a track or driver."""
+        if not self._conn:
+            raise DatabaseError("Database connection not established")
+        conditions, args = [], []
+        if track is not None:
+            from utils.track_groups import track_group
+            group = track_group(track)
+            conditions.append("a.track IN (" + ",".join("?" for _ in group) + ")")
+            args.extend(group)
+        if user_id is not None:
+            conditions.append("a.user_id = ?")
+            args.append(str(user_id))
+        if car_class is not None:
+            conditions.append("a.class = ?")
+            args.append(car_class)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        try:
+            async with self._conn.execute(
+                "SELECT a.track, a.user_id, a.class, COALESCE(n.driver_name,a.driver_name), a.car, a.lap_time, "
+                "a.sector1, a.sector2, a.weather_wetness, a.air_temperature, "
+                "COALESCE(a.configured_weather, (SELECT w.weather_json FROM simgrid_laps s "
+                "JOIN simgrid_round_weather w ON w.event_id=s.event_id AND w.race_id=s.race_id "
+                "WHERE s.track=a.track AND s.user_id=a.user_id AND s.lap_time=a.lap_time "
+                "AND (CASE UPPER(REPLACE(TRIM(s.class),' ','_')) WHEN 'LMGT3' THEN 'GT3' "
+                "WHEN 'HYPER' THEN 'HYPERCAR' WHEN 'LMP2_UNRESTRICTED' THEN 'LMP2_ELMS' "
+                "ELSE UPPER(REPLACE(TRIM(s.class),' ','_')) END)=a.class LIMIT 1), "
+                "(SELECT weather FROM leaderboards WHERE track=a.track)) "
+                "FROM all_time_laps a LEFT JOIN all_time_names n ON n.user_id=a.user_id" + where +
+                " ORDER BY a.track, a.class, a.lap_time, a.user_id", args
+            ) as cursor:
+                rows = await cursor.fetchall()
+            keys = ("track", "user_id", "car_class", "driver_name", "car", "lap_time", "sector1", "sector2", "weather_wetness", "air_temperature", "configured_weather")
+            records = [dict(zip(keys, row)) for row in rows]
+            if track is not None:
+                # A driver can have a personal best on several equivalent layouts.
+                # Rank their fastest lap once per class across the whole group.
+                best = {}
+                for row in records:
+                    key = (row["user_id"], row["car_class"])
+                    if key not in best or row["lap_time"] < best[key]["lap_time"]:
+                        best[key] = row
+                records = sorted(best.values(), key=lambda row: (row["lap_time"], row["user_id"]))
+            return records
+        except aiosqlite.Error as e:
+            logger.error("Error fetching all-time laps: %s", e)
+            raise DatabaseError("Error fetching all-time laps") from e
+
+    async def get_simgrid_channel_laps(self, channel_id: int):
+        if not self._conn:
+            raise DatabaseError("Database connection not established")
+        try:
+            async with self._conn.execute(
+                "SELECT event_id,event_name,active_race_id,active_track FROM simgrid_events WHERE command_channel=? AND enabled=1",
+                (channel_id,)
+            ) as cursor:
+                event = await cursor.fetchone()
+            if not event:
+                return None
+            async with self._conn.execute(
+                "SELECT driver_name,car,class,lap_time,sector1,sector2,weather_wetness,air_temperature "
+                "FROM simgrid_laps WHERE event_id=? AND race_id=? ORDER BY lap_time",
+                (event[0],event[2])
+            ) as cursor:
+                rows = await cursor.fetchall()
+            keys = ("driver_name","car","car_class","lap_time","sector1","sector2","weather_wetness","air_temperature")
+            return event[1], event[3], [dict(zip(keys,row)) for row in rows]
+        except aiosqlite.Error as e:
+            raise DatabaseError("Error fetching championship laps") from e
         
     async def get_active_track_by_channel(self, channel_id: int) -> tuple[str]:
         """Get the active track for a given Discord channel."""
@@ -405,23 +535,39 @@ class Database:
             logger.error("Error fetching active track for channel ID '%d': %s", channel_id, e)
             raise DatabaseError(f"Error fetching active track: {e}") from e
         
-    async def update_entry_username(self, old_username: str, new_username: str) -> int:
-        """Update driver names in lap times when a user changes their username."""
-        if not self._conn:
-            raise DatabaseError("Database connection not established")
-
-        try:
-            logger.info("Updating driver name from '%s' to '%s'", old_username, new_username)
-            cursor = await self._conn.execute(
-                "UPDATE lap_times SET driver_name = ? WHERE driver_name = ?",
-                (new_username, old_username)
-            )
+    async def remove_permanent_times(self, *, track=None, car_class=None, user_id=None, confirm=False) -> int:
+        """Count or remove matching permanent records without changing event results."""
+        filters, args = [], []
+        for column, value in (("track", track), ("class", car_class), ("user_id", user_id)):
+            if value is not None:
+                filters.append(f"{column}=?")
+                args.append(str(value))
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        async with self._conn.execute("SELECT COUNT(*) FROM all_time_laps" + where, args) as cursor:
+            count = (await cursor.fetchone())[0]
+        if confirm and count:
+            await self._conn.execute(
+                "INSERT OR IGNORE INTO all_time_removals(track,user_id,class) "
+                "SELECT track,user_id,class FROM all_time_laps" + where, args)
+            await self._conn.execute("DELETE FROM all_time_laps" + where, args)
             await self._conn.commit()
-            logger.info("Updated %d entries from '%s' to '%s'", cursor.rowcount, old_username, new_username)
-            return cursor.rowcount
-        except aiosqlite.Error as e:
-            logger.error("Error updating driver name from '%s' to '%s': %s", old_username, new_username, e)
-            raise DatabaseError(f"Error updating driver name: {e}") from e
+        return count
+
+    async def rename_permanent_user(self, user_id: str, new_name: str) -> int:
+        """Set a permanent display name without altering event results."""
+        if not new_name.strip():
+            raise ValueError("The new name cannot be empty.")
+        async with self._conn.execute(
+            "SELECT DISTINCT user_id FROM all_time_laps WHERE user_id=?", (str(user_id),)
+        ) as cursor:
+            users = [row[0] for row in await cursor.fetchall()]
+        await self._conn.executemany(
+            "INSERT INTO all_time_names(user_id,driver_name) VALUES(?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET driver_name=excluded.driver_name",
+            [(user, new_name.strip()) for user in users])
+        await self._conn.commit()
+        return len(users)
+
 
 
     async def close(self) -> None:
