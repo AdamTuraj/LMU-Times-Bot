@@ -30,7 +30,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.database import DatabaseError
-from utils.image_handler import format_data as format_data_image, gen_image
+from utils.image_handler import class_key, format_data as format_data_image, gen_image
 from utils.types import Classes, Tracks, WeatherConditions
 from utils.track_groups import global_tracks
 
@@ -171,7 +171,15 @@ class Timing(commands.Cog):
                 if not laps:
                     await interaction.followup.send("No lap times recorded for this round yet.", ephemeral=True)
                     return
-                image = gen_image(format_data_image(laps, True), True)
+                laps.sort(key=lambda row: row["lap_time"])
+                best = {}
+                for lap in laps:
+                    key = class_key(lap, championship_classes=True)
+                    best[key] = min(best.get(key, lap["lap_time"]), lap["lap_time"])
+                image = gen_image(format_data_image(laps, True, championship_classes=True), True,
+                                  class_colors=[row.get("class_color") for row in laps],
+                                  sector_groups=[class_key(row, True) for row in laps],
+                                  fastest_laps=[row["lap_time"] == best[class_key(row, True)] for row in laps])
                 await interaction.followup.send(
                     f"Best times for **{event_name}** — **{_track_name(event_track)}**",
                     file=discord.File(filename="leaderboard.png", fp=image),

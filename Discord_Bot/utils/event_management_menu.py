@@ -1,9 +1,12 @@
 """Discord menus for editing and changing the status of an event."""
 
 from datetime import datetime, timezone
+import json
 
 import discord
 from utils.manual_events import format_local_time, parse_local_time
+from utils.class_colors import parse_color
+from utils.types import Classes
 
 
 class EventMenu(discord.ui.View):
@@ -72,6 +75,29 @@ class ChannelSelect(discord.ui.ChannelSelect):
 
 
 class EditMenu(EventMenu):
+    @discord.ui.button(label="Class colors", style=discord.ButtonStyle.primary)
+    async def class_colors(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if self.event_id < 0:
+            async with self.cog.bot.database._conn.execute("SELECT classes_json FROM simgrid_events WHERE event_id=?", (self.event_id,)) as cursor:
+                row = await cursor.fetchone()
+            classes = [{"id": Classes(value).name, "display_name": Classes(value).name.replace('_', ' ')} for value in json.loads(row[0])] if row else []
+        else:
+            if not self.cog.client:
+                await interaction.followup.send("Connect GridOS to load this event's classes.", ephemeral=True)
+                return
+            try:
+                classes = await self.cog.client.list_event_classes(self.event_id)
+            except Exception:
+                await interaction.followup.send("Could not load the event's SimGrid classes. Check the GridOS connection and try again.", ephemeral=True)
+                return
+        classes = [item for item in classes if isinstance(item, dict) and item.get("id") is not None]
+        if not classes:
+            await interaction.followup.send("No classes were found for this event.", ephemeral=True)
+            return
+        await interaction.followup.send("Choose a class to set or reset its color. Enter a hex code or a basic name such as red, green, blue, yellow, orange, purple, pink, black, white, gray, silver, gold, brown, cyan, teal, lime or navy.", ephemeral=True,
+                                        view=ClassColorMenu(self.cog, self.event_id, self.requester_id, classes))
+
     @discord.ui.button(label="Settings and classes", style=discord.ButtonStyle.primary)
     async def settings(self, interaction, button):
         data = await self.cog._event_menu_settings(self.event_id)
@@ -100,6 +126,65 @@ class EditMenu(EventMenu):
     @discord.ui.button(label="Resume setup", style=discord.ButtonStyle.secondary)
     async def configure(self, interaction, button):
         await self.cog._configure_event(interaction, str(self.event_id))
+
+
+class ClassColorMenu(EventMenu):
+    def __init__(self, cog, event_id, requester_id, classes, page=0):
+        super().__init__(cog, event_id, requester_id)
+        self.classes, self.page = classes, page
+        self.add_item(ClassColorSelect(self))
+        self.previous.disabled = page == 0
+        self.next_page.disabled = (page + 1) * 25 >= len(classes)
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button):
+        await interaction.response.edit_message(view=ClassColorMenu(self.cog, self.event_id, self.requester_id, self.classes, self.page - 1))
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next_page(self, interaction, button):
+        await interaction.response.edit_message(view=ClassColorMenu(self.cog, self.event_id, self.requester_id, self.classes, self.page + 1))
+
+
+class ClassColorSelect(discord.ui.Select):
+    def __init__(self, menu):
+        self.menu = menu
+        options = [discord.SelectOption(label=str(item.get("display_name") or item.get("name") or item["id"])[:100], value=str(item["id"]))
+                   for item in menu.classes[menu.page * 25:(menu.page + 1) * 25]]
+        super().__init__(placeholder="Choose a championship class", options=options)
+
+    async def callback(self, interaction):
+        item = next(item for item in self.menu.classes if str(item["id"]) == self.values[0])
+        await interaction.response.send_modal(ClassColorModal(self.menu.cog, self.menu.event_id, item))
+
+
+class ClassColorModal(discord.ui.Modal, title="Class color"):
+    def __init__(self, cog, event_id, item):
+        super().__init__()
+        self.cog, self.event_id, self.class_id = cog, event_id, str(item["id"])
+        self.color = discord.ui.TextInput(label="Color name or #RRGGBB", placeholder="green or #205090; blank resets", required=False, max_length=20)
+        self.add_item(self.color)
+
+    async def on_submit(self, interaction):
+        if not await self.cog._can_manage_event(interaction, self.event_id):
+            await interaction.response.send_message("You cannot manage this event.", ephemeral=True)
+            return
+        try:
+            color = parse_color(self.color.value)
+        except ValueError as error:
+            await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        conn = self.cog.bot.database._conn
+        table, column = (("simgrid_car_class_colors", "car_class") if self.event_id < 0 else
+                         ("simgrid_class_colors", "championship_class_id"))
+        if color:
+            await conn.execute(f"INSERT OR REPLACE INTO {table}(event_id,{column},color) VALUES (?,?,?)",
+                               (self.event_id, self.class_id, color))
+            message = "Class color saved. It will appear on /times for registered drivers."
+        else:
+            await conn.execute(f"DELETE FROM {table} WHERE event_id=? AND {column}=?", (self.event_id, self.class_id))
+            message = "Class color reset to the default."
+        await conn.commit()
+        await interaction.response.send_message(message, ephemeral=True)
 
 
 class RoundSelect(discord.ui.Select):

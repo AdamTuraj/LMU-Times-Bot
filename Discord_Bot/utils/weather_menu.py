@@ -7,6 +7,7 @@ import discord
 
 from utils.types import Classes, GripLevel, WeatherConditions
 from utils.manual_events import format_local_time, parse_local_time
+from utils.class_colors import parse_color
 
 
 WEATHER_OPTIONS = {
@@ -279,6 +280,84 @@ class DraftEndTimeModal(discord.ui.Modal, title="Series end date"):
             return
         self.wizard.draft["end_time"] = end
         await self.wizard.submit(interaction)
+
+
+class DraftColorModal(discord.ui.Modal, title="Class color"):
+    def __init__(self, wizard, class_id):
+        super().__init__()
+        self.wizard, self.class_id = wizard, class_id
+        self.color = discord.ui.TextInput(label="Color name or #RRGGBB", placeholder="green or #205090; blank resets", required=False, max_length=20,
+                                          default=wizard.draft.get("class_colors", {}).get(class_id, ""))
+        self.add_item(self.color)
+
+    async def on_submit(self, interaction):
+        if not await self.wizard.authorized(interaction):
+            await interaction.response.send_message("You cannot edit this draft.", ephemeral=True)
+            return
+        try:
+            color = parse_color(self.color.value)
+        except ValueError as error:
+            await interaction.response.send_message(str(error), ephemeral=True)
+            return
+        colors = self.wizard.draft.setdefault("class_colors", {})
+        if color:
+            colors[self.class_id] = color
+        else:
+            colors.pop(self.class_id, None)
+        await interaction.response.defer(ephemeral=True)
+
+
+class DraftColorSelect(discord.ui.Select):
+    def __init__(self, wizard, classes):
+        self.wizard = wizard
+        super().__init__(placeholder="Choose a class", options=[
+            discord.SelectOption(label=str(item["name"])[:100], value=str(item["id"])) for item in classes
+        ])
+
+    async def callback(self, interaction):
+        await interaction.response.send_modal(DraftColorModal(self.wizard, self.values[0]))
+
+
+class DraftColorMenu(discord.ui.View):
+    def __init__(self, wizard):
+        super().__init__(timeout=1800)
+        self.wizard = wizard
+        classes = wizard.draft.get("color_classes", [])
+        self.add_item(DraftColorSelect(wizard, classes[:25]))
+
+    async def interaction_check(self, interaction):
+        if await self.wizard.authorized(interaction):
+            return True
+        await interaction.response.send_message("You cannot edit this draft.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.success, row=2)
+    async def continue_to_weather(self, interaction, button):
+        await interaction.response.edit_message(content=None, embed=self.wizard.embed(), view=self.wizard)
+
+
+class ClassColorGate(discord.ui.View):
+    """Offer class colors before opening the event's weather wizard."""
+
+    def __init__(self, wizard):
+        super().__init__(timeout=1800)
+        self.wizard = wizard
+
+    async def interaction_check(self, interaction):
+        if await self.wizard.authorized(interaction):
+            return True
+        await interaction.response.send_message("You cannot edit this draft.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Keep default colors", style=discord.ButtonStyle.secondary)
+    async def keep_defaults(self, interaction, button):
+        await interaction.response.edit_message(content=None, embed=self.wizard.embed(), view=self.wizard)
+
+    @discord.ui.button(label="Change class colors", style=discord.ButtonStyle.primary)
+    async def change_colors(self, interaction, button):
+        await interaction.response.edit_message(
+            content="Choose a class, then enter a hex code or basic color name.",
+            embed=None, view=DraftColorMenu(self.wizard))
 
 
 class EventWizard(discord.ui.View):

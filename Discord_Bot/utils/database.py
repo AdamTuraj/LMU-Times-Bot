@@ -151,6 +151,15 @@ class Database:
             await self._conn.executescript(history_sql)
             simgrid_sql = (sql_dir / "simgrid_schema.sql").read_text(encoding="utf-8")
             await self._conn.executescript(simgrid_sql)
+            async with self._conn.execute("PRAGMA table_info(simgrid_entrants)") as cursor:
+                entrant_columns = {row[1] for row in await cursor.fetchall()}
+            for name, definition in (("championship_class_id", "INTEGER"), ("championship_class_name", "TEXT")):
+                if name not in entrant_columns:
+                    try:
+                        await self._conn.execute(f"ALTER TABLE simgrid_entrants ADD COLUMN {name} {definition}")
+                    except aiosqlite.OperationalError as error:
+                        if "duplicate column name" not in str(error).lower():
+                            raise
             async with self._conn.execute("PRAGMA table_info(manual_event_settings)") as cursor:
                 manual_columns = {row[1] for row in await cursor.fetchall()}
             if "timezone_name" not in manual_columns:
@@ -504,12 +513,21 @@ class Database:
             if not event:
                 return None
             async with self._conn.execute(
-                "SELECT driver_name,car,class,lap_time,sector1,sector2,weather_wetness,air_temperature "
-                "FROM simgrid_laps WHERE event_id=? AND race_id=? ORDER BY lap_time",
+                "SELECT l.driver_name,l.car,l.class,l.lap_time,l.sector1,l.sector2,l.weather_wetness,l.air_temperature, "
+                "p.championship_class_id,p.championship_class_name,COALESCE(i.color,mc.color) "
+                "FROM simgrid_laps l LEFT JOIN simgrid_entrants p "
+                "ON p.event_id=l.event_id AND p.discord_id=l.user_id "
+                "LEFT JOIN simgrid_class_colors i ON i.event_id=l.event_id "
+                "AND i.championship_class_id=p.championship_class_id "
+                "LEFT JOIN simgrid_car_class_colors mc ON mc.event_id=l.event_id AND mc.car_class= "
+                "CASE UPPER(REPLACE(TRIM(l.class),' ','_')) WHEN 'GT3' THEN 'LMGT3' WHEN 'HYPER' THEN 'HYPERCAR' "
+                "WHEN 'LMP2_UNRESTRICTED' THEN 'LMP2_ELMS' ELSE UPPER(REPLACE(TRIM(l.class),' ','_')) END "
+                "WHERE l.event_id=? AND l.race_id=? ORDER BY l.lap_time",
                 (event[0],event[2])
             ) as cursor:
                 rows = await cursor.fetchall()
-            keys = ("driver_name","car","car_class","lap_time","sector1","sector2","weather_wetness","air_temperature")
+            keys = ("driver_name","car","car_class","lap_time","sector1","sector2","weather_wetness","air_temperature",
+                    "championship_class_id", "championship_class_name", "class_color")
             return event[1], event[3], [dict(zip(keys,row)) for row in rows]
         except aiosqlite.Error as e:
             raise DatabaseError("Error fetching championship laps") from e

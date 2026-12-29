@@ -29,7 +29,25 @@ CREATE TABLE IF NOT EXISTS simgrid_entrants (
     event_id INTEGER NOT NULL,
     discord_id TEXT NOT NULL,
     car_model TEXT,
+    championship_class_id INTEGER,
+    championship_class_name TEXT,
     PRIMARY KEY (event_id, discord_id),
+    FOREIGN KEY (event_id) REFERENCES simgrid_events(event_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS simgrid_class_colors (
+    event_id INTEGER NOT NULL,
+    championship_class_id INTEGER NOT NULL,
+    color TEXT NOT NULL,
+    PRIMARY KEY (event_id, championship_class_id),
+    FOREIGN KEY (event_id) REFERENCES simgrid_events(event_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS simgrid_car_class_colors (
+    event_id INTEGER NOT NULL,
+    car_class TEXT NOT NULL,
+    color TEXT NOT NULL,
+    PRIMARY KEY (event_id, car_class),
     FOREIGN KEY (event_id) REFERENCES simgrid_events(event_id) ON DELETE CASCADE
 );
 

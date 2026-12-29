@@ -18,7 +18,7 @@ from utils import simgrid_credentials
 from utils.event_editor import RoundBuilder, TrackPicker
 from utils.event_management_menu import EditMenu, RoundMenu, StatusMenu
 from utils.manual_events import get_manual, get_timezone, parse_utc, select_round, validate_schedule
-from utils.weather_menu import EventWizard, WeatherMenu
+from utils.weather_menu import ClassColorGate, EventWizard, WeatherMenu
 from utils.types import CLASS_DESCRIPTION, Classes, WeatherConditions
 
 
@@ -437,7 +437,7 @@ class SimGrid(commands.Cog):
                        OR (excluded.lap_time = all_time_laps.lap_time AND all_time_laps.configured_weather IS NULL
                            AND excluded.configured_weather IS NOT NULL)
                 """, (event_id,))
-                for table in ("simgrid_laps", "simgrid_round_weather", "simgrid_entrants",
+                for table in ("simgrid_laps", "simgrid_round_weather", "simgrid_entrants", "simgrid_class_colors", "simgrid_car_class_colors",
                               "manual_event_rounds", "manual_event_settings", "simgrid_events"):
                     await conn.execute(f"DELETE FROM {table} WHERE event_id=?", (event_id,))
                 await conn.commit()
@@ -535,12 +535,19 @@ class SimGrid(commands.Cog):
         cars = await self.client.list_cars(game_id)
         users = {row.get("user_id"): row.get("discord_uid") for row in participants if row.get("discord_uid")}
         models = {row.get("id"): row.get("in_game_name") or row.get("name") for row in cars}
-        entries = [(event_id, str(users[row["user_id"]]), models.get(row.get("car_id")))
-                   for row in registrations if row.get("user_id") in users]
+        entries = []
+        for row in registrations:
+            if row.get("user_id") not in users:
+                continue
+            event_class = row.get("championship_car_class") or {}
+            if not isinstance(event_class, dict):
+                event_class = {}
+            entries.append((event_id, str(users[row["user_id"]]), models.get(row.get("car_id")),
+                            event_class.get("id"), event_class.get("display_name")))
         # Replace only after every upstream request succeeds.
         await self.bot.database._conn.execute("DELETE FROM simgrid_entrants WHERE event_id=?", (event_id,))
         await self.bot.database._conn.executemany(
-            "INSERT OR REPLACE INTO simgrid_entrants(event_id,discord_id,car_model) VALUES (?,?,?)", entries
+            "INSERT OR REPLACE INTO simgrid_entrants(event_id,discord_id,car_model,championship_class_id,championship_class_name) VALUES (?,?,?,?,?)", entries
         )
         await self.bot.database._conn.commit()
         self._entrants_updated[event_id] = time.monotonic()
@@ -707,6 +714,7 @@ class SimGrid(commands.Cog):
         if not await self._is_manager(interaction):
             await interaction.response.send_message("Only event managers can import championships.", ephemeral=True)
             return
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             self._class_ids(classes)
             if not event.isdecimal():
@@ -725,11 +733,12 @@ class SimGrid(commands.Cog):
             if not races:
                 raise ValueError("There are no upcoming rounds to configure.")
             first_race = races[0]
+            event_classes = await self.client.list_event_classes(int(event))
         except ValueError as error:
-            await interaction.response.send_message(str(error), ephemeral=True)
+            await interaction.followup.send(str(error), ephemeral=True)
             return
         except (SimGridError, asyncio.TimeoutError, TypeError, KeyError):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "Could not load the first round. Select the championship from autocomplete and try again.", ephemeral=True)
             return
 
@@ -743,7 +752,7 @@ class SimGrid(commands.Cog):
                 return
             try:
                 await self._create_import(interaction, int(event), event_channel.id, announcement_channel.id,
-                                          self._class_ids(classes), fixed_setup, round_drafts, first_race["id"])
+                                          self._class_ids(classes), fixed_setup, round_drafts, first_race["id"], draft["class_colors"])
                 return True
             except (SimGridError, ValueError, TypeError, KeyError) as error:
                 await interaction.followup.send(f"Import could not be completed: {error}", ephemeral=True)
@@ -756,11 +765,19 @@ class SimGrid(commands.Cog):
             drafts.append({"id": int(race["id"]), "race_id": int(race["id"]),
                            "track": track.get("name") or track.get("in_game_name") or "Unknown track",
                            "starts_at": None, "weather": None, "configured": False})
-        wizard = EventWizard(self, interaction.user.id, drafts, {"kind": "import", "name": label}, save)
-        await interaction.response.send_message(embed=wizard.embed(), view=wizard, ephemeral=True)
+        draft = {"kind": "import", "name": label, "class_colors": {},
+                 "color_classes": [{"id": str(row["id"]), "name": row.get("display_name") or row.get("name") or str(row["id"])}
+                                   for row in event_classes if isinstance(row, dict) and row.get("id") is not None]}
+        wizard = EventWizard(self, interaction.user.id, drafts, draft, save)
+        if len(draft["color_classes"]) > 1:
+            await interaction.followup.send(
+                "This event has multiple classes. Would you like to change their colors before setting weather?",
+                view=ClassColorGate(wizard), ephemeral=True)
+        else:
+            await interaction.followup.send(embed=wizard.embed(), view=wizard, ephemeral=True)
 
     async def _create_import(self, interaction, event_id, event_channel_id, announcement_channel_id,
-                             class_ids, fixed_setup, round_drafts, first_race_id):
+                             class_ids, fixed_setup, round_drafts, first_race_id, class_colors=None):
         if not self.client:
             raise ValueError("SimGrid is not connected.")
         selected = next((row for row in await self._fetch_events() if row["id"] == event_id), None)
@@ -790,6 +807,10 @@ class SimGrid(commands.Cog):
                 await self.bot.database._conn.execute(
                     "INSERT INTO simgrid_round_weather(event_id,race_id,weather_json) VALUES(?,?,?)",
                     (event_id, round_data["race_id"], json.dumps(round_data["weather"])))
+            for class_id, color in (class_colors or {}).items():
+                await self.bot.database._conn.execute(
+                    "INSERT INTO simgrid_class_colors(event_id,championship_class_id,color) VALUES(?,?,?)",
+                    (event_id, int(class_id), color))
             await self.bot.database._conn.commit()
         except sqlite3.Error:
             await self.bot.database._conn.rollback()
@@ -838,7 +859,8 @@ class SimGrid(commands.Cog):
             return
         draft = {"kind": "manual", "name": name.strip(), "classes": ids, "fixed_setup": fixed_setup,
                  "scheduled": mode == "scheduled", "end_time": None, "timezone_name": timezone_name,
-                 "event_channel": event_channel, "announcement_channel": announcement_channel}
+                 "event_channel": event_channel, "announcement_channel": announcement_channel,
+                 "class_colors": {}, "color_classes": [{"id": Classes(value).name, "name": Classes(value).name.replace('_', ' ')} for value in ids]}
         async def create_complete(interaction, rounds):
             try:
                 await self._create_manual_from_draft(interaction, draft, rounds)
@@ -847,7 +869,12 @@ class SimGrid(commands.Cog):
                 await interaction.followup.send(f"Event was not created: {error}", ephemeral=True)
                 return False
         wizard = EventWizard(self, interaction.user.id, [], draft, create_complete)
-        await interaction.response.send_message(embed=wizard.embed(), view=wizard, ephemeral=True)
+        if len(draft["color_classes"]) > 1:
+            await interaction.response.send_message(
+                "This event has multiple classes. Would you like to change their colors before setting weather?",
+                view=ClassColorGate(wizard), ephemeral=True)
+        else:
+            await interaction.response.send_message(embed=wizard.embed(), view=wizard, ephemeral=True)
 
     async def _create_manual_from_draft(self, interaction, draft, rounds):
         validate_schedule([{"starts_at": r["starts_at"]} for r in rounds],
@@ -867,6 +894,9 @@ class SimGrid(commands.Cog):
                                 json.dumps(draft["classes"]), DEFAULT_PRACTICE_MINUTE, int(draft["fixed_setup"])))
             await conn.execute("INSERT INTO manual_event_settings(event_id,scheduled,end_time,timezone_name) VALUES(?,?,?,?)",
                                (event_id, int(draft["scheduled"]), draft["end_time"], draft.get("timezone_name", "UTC")))
+            for car_class, color in draft.get("class_colors", {}).items():
+                await conn.execute("INSERT INTO simgrid_car_class_colors(event_id,car_class,color) VALUES(?,?,?)",
+                                   (event_id, car_class, color))
             for round_data in rounds:
                 await conn.execute("INSERT INTO manual_event_rounds(event_id,race_id,track,starts_at) VALUES(?,?,?,?)",
                                    (event_id, round_data["id"], round_data["track"], round_data["starts_at"]))
