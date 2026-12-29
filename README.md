@@ -76,7 +76,7 @@ On Windows, install the Rust toolchain and its Windows build prerequisites. From
 .\scripts\build_recorder.ps1 -BackendUrl http://localhost:8000
 ```
 
-For a deployed server, replace the URL with its backend address. The script writes `Recorder\dist\LMU Times Recorder.exe` and replaces the previous build at that path. The LMU API defaults to `http://localhost:6397` and can be changed at build time with `-LmuUrl`. Use `-OutputPath` to choose a different executable location.
+For a deployed server, replace the URL with its backend address. The script asks for a recorder name, which sets the window title, tray tooltip, and default executable filename. Press Enter to use `LMU Times Recorder`. The release build is optimized for file size and strips symbols. The script embeds the app icon and writes the executable to `Recorder\dist\<RecorderName>.exe`, replacing a previous build at that path. The LMU API defaults to `http://localhost:6397` and can be changed at build time with `-LmuUrl`. Use `-OutputPath` to choose a different executable location.
 
 When a fixed setup is required, a session-best lap observed during a custom or unreadable setup is not submitted after the default setup is restored. The recorder waits for a valid recovery reading and then for a faster lap. LMU supplies setup and lap data as separate snapshots, so a setup change between polls cannot be verified conclusively.
 

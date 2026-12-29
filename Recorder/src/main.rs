@@ -24,6 +24,10 @@ use tray_icon::{
 };
 
 const VERSION: &str = include_str!("../../VERSION");
+pub(crate) const APP_NAME: &str = match option_env!("LMU_RECORDER_NAME") {
+    Some(name) if !name.is_empty() => name,
+    _ => "LMU Times Recorder",
+};
 const LMU_URL: &str = match option_env!("LMU_API_URL") {
     Some(url) => url,
     None => "http://localhost:6397",
@@ -36,6 +40,12 @@ fn set_light_title_bar(cc: &eframe::CreationContext<'_>) {
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
     };
+    use windows_sys::Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::{
+            ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SendMessageW, WM_SETICON,
+        },
+    };
 
     let Ok(handle) = cc.window_handle() else {
         return;
@@ -44,6 +54,21 @@ fn set_light_title_bar(cc: &eframe::CreationContext<'_>) {
         return;
     };
     let hwnd = handle.hwnd.get() as _;
+    let module = unsafe { GetModuleHandleW(std::ptr::null()) };
+    if !module.is_null() {
+        let big_icon = unsafe {
+            LoadImageW(module, 101usize as *const u16, IMAGE_ICON, 32, 32, LR_SHARED)
+        };
+        let small_icon = unsafe {
+            LoadImageW(module, 101usize as *const u16, IMAGE_ICON, 16, 16, LR_SHARED)
+        };
+        if !big_icon.is_null() {
+            unsafe { SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big_icon as isize) };
+        }
+        if !small_icon.is_null() {
+            unsafe { SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small_icon as isize) };
+        }
+    }
     let dark_mode: i32 = 0;
     let caption: u32 = 0x00e9e2d6;
     let text: u32 = 0x0034271e;
@@ -101,7 +126,7 @@ fn make_tray() -> Option<Tray> {
     menu.append(&show).ok()?;
     menu.append(&quit).ok()?;
     let icon = TrayIconBuilder::new()
-        .with_tooltip("LMU Times Recorder")
+        .with_tooltip(APP_NAME)
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -851,7 +876,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "LMU Times Recorder",
+        APP_NAME,
         options,
         Box::new(|cc| Ok(Box::new(RecorderApp::new(cc)))),
     )

@@ -179,7 +179,7 @@ impl RecorderApp {
                     ui.add_space(34.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            bold_text("LMU Times Recorder")
+                            bold_text(crate::APP_NAME)
                                 .size(20.0)
                                 .strong()
                                 .color(INK),
