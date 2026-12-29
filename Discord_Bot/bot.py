@@ -20,15 +20,18 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import logging
+import argparse
+import asyncio
 import importlib
+import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
-from dotenv import load_dotenv
 
 import discord
 from discord.ext import commands
+from dotenv import load_dotenv
 
 from utils.database import Database
 
@@ -75,6 +78,8 @@ class DiscordBot(commands.Bot):
         )
         self.database = Database(str(DATABASE_PATH))
         self._loaded_cogs: list[str] = []
+        self.startup_check = False
+        self.startup_check_ready = None
 
     async def load_cogs(self) -> None:
         """Load all cog extensions from the cogs directory."""
@@ -143,11 +148,19 @@ class DiscordBot(commands.Bot):
         logger.info("Initializing bot...")
         await self.database.init()
         await self.load_cogs()
-        await self.sync_commands()
+        if self.startup_check:
+            logger.info("Startup check skipped Discord command synchronization")
+        else:
+            await self.sync_commands()
         logger.info("Bot initialization complete")
 
     async def on_ready(self) -> None:
         """Handle bot ready event."""
+        if self.startup_check:
+            logger.info("Startup check reached Discord READY")
+            if self.startup_check_ready is not None:
+                self.startup_check_ready.set()
+            return
         await self.change_presence(
             activity=discord.Activity(
                 type=discord.ActivityType.watching,
@@ -166,8 +179,8 @@ class DiscordBot(commands.Bot):
     async def close(self) -> None:
         """Cleanup resources before shutdown."""
         logger.info("Shutting down bot...")
-        await self.database.close()
         await super().close()
+        await self.database.close()
         logger.info("Bot shutdown complete")
 
 
@@ -239,6 +252,7 @@ def main() -> None:
 
     token = os.getenv("TOKEN")
     logger.info("Starting bot...")
+
     bot.run(token, log_handler=None)
 
 

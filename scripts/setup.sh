@@ -118,7 +118,7 @@ venv_install_requirements() {
     python -m pip install --upgrade pip
 
     if [[ -f "requirements.txt" ]]; then
-      pip install -r "requirements.txt"
+      pip install --upgrade -r "requirements.txt"
     else
       echo "WARNING: No requirements.txt found in ${folder}. Skipping pip install."
     fi

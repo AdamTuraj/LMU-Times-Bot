@@ -33,7 +33,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, BasicAuth
 from dotenv import load_dotenv
-from nexios import MakeConfig, NexiosApp
+from nexios import NexiosApp
 from nexios.http import Request, Response
 
 from utils.database import Database, DatabaseError
@@ -117,7 +117,7 @@ DISCORD_API = "https://discord.com/api/v10"
 
 # Initialize app
 app = NexiosApp(
-    config=MakeConfig({"debug": DEBUG}),
+    debug=DEBUG,
     title="LMU Times Bot Backend",
     version="0.1.0"
 )
