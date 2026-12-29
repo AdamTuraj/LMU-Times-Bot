@@ -518,17 +518,17 @@ class EventWizard(discord.ui.View):
             self._button("Cancel wizard", self.confirm_cancel, 0, discord.ButtonStyle.danger)
             return
         if self.rounds:
-            self._button("Previous round", self.previous, 2 if self.editing else 0,
+            self._button("Previous round", self.previous, 4,
                          disabled=self.index == 0 or self.editing)
-            self._button("Next round", self.next_round, 2 if self.editing else 0,
+            self._button("Next round", self.next_round, 4,
                          disabled=self.index + 1 >= len(self.rounds) or self.editing)
             if self.editing:
                 self.add_item(WeatherSelect(self, "condition"))
                 self.add_item(WeatherSelect(self, "grip_level"))
-                self.add_item(WeatherSelect(self, "realroad_wet", row=3))
-                self._button("Temperature / rain / time", self.numbers, 4, discord.ButtonStyle.secondary)
-                self._button("Save round", self.save_round, 4, discord.ButtonStyle.success)
-                self._button("Cancel changes", self.cancel_round_edits, 4, discord.ButtonStyle.secondary)
+                self.add_item(WeatherSelect(self, "realroad_wet", row=2))
+                self._button("Temperature / rain / time", self.numbers, 3, discord.ButtonStyle.secondary)
+                self._button("Save round", self.save_round, 3, discord.ButtonStyle.success)
+                self._button("Cancel changes", self.cancel_round_edits, 3, discord.ButtonStyle.secondary)
             else:
                 self._button("Edit weather", self.edit_round, 1, discord.ButtonStyle.primary)
             if self.draft["kind"] == "manual" and not self.editing:
