@@ -18,7 +18,7 @@ from utils import simgrid_credentials
 from utils.event_editor import RoundBuilder, TrackPicker
 from utils.event_management_menu import EditMenu, RoundMenu, StatusMenu
 from utils.manual_events import get_manual, get_timezone, parse_utc, select_round, validate_schedule
-from utils.weather_menu import ClassColorGate, EventWizard, WeatherMenu
+from utils.weather_menu import ClassColorGate, DEFAULT_TOD, EventWizard, REALROAD_WET_OPTIONS, WeatherMenu, format_tod
 from utils.types import CLASS_DESCRIPTION, Classes, WeatherConditions
 
 
@@ -647,7 +647,12 @@ class SimGrid(commands.Cog):
                 first = saved[0] if isinstance(saved, list) and saved else None
                 if isinstance(first, dict):
                     condition = WeatherConditions(first['condition']).name.replace('_', ' ').title()
-                    weather_text = f"{first['temperature']}°C, {first['rain']}% rain, {condition}"
+                    time_of_day = first.get("tod", start_time)
+                    realroad_wet = REALROAD_WET_OPTIONS.get(
+                        first.get("realroad_wet", first.get("water_depth", 0)), REALROAD_WET_OPTIONS[0]
+                    )[0]
+                    weather_text = (f"{format_tod(time_of_day)}, {first['temperature']}°C, "
+                                    f"{first['rain']}% rain, {condition}, {realroad_wet}")
             except (ValueError, KeyError, TypeError):
                 pass
         if weather_json and not weather_ready:
@@ -1037,6 +1042,9 @@ class SimGrid(commands.Cog):
                                     (event_id, race_id)) as cursor:
                 saved = await cursor.fetchone()
             previous = json.loads(saved[0]) if saved else None
+            async with conn.execute("SELECT start_time FROM simgrid_events WHERE event_id=?", (event_id,)) as cursor:
+                time_row = await cursor.fetchone()
+            fallback_tod = time_row[0] if time_row else DEFAULT_TOD
             active_row = await self._weather_event(event_id) if current else None
             if current and not previous and active_row and active_row[4]:
                 previous = json.loads(active_row[4])[0]
@@ -1071,7 +1079,8 @@ class SimGrid(commands.Cog):
                 except (SimGridError, ValueError, sqlite3.Error) as error:
                     await click.followup.send(str(error), ephemeral=True)
                     return False
-            menu = WeatherMenu(self, interaction.user.id, f"Round {number}", track, save, previous)
+            menu = WeatherMenu(self, interaction.user.id, f"Round {number}", track, save, previous,
+                               fallback_tod)
             await interaction.followup.send(embed=menu.embed(), view=menu, ephemeral=True)
         except (SimGridError, ValueError, TypeError, KeyError) as error:
             await interaction.followup.send(f"Could not load weather: {error}", ephemeral=True)
@@ -1278,7 +1287,7 @@ class SimGrid(commands.Cog):
                                "track": track.get("name") or track.get("in_game_name") or "Unknown track",
                                "starts_at": None, "weather": weather, "configured": weather is not None})
             async with self.bot.database._conn.execute(
-                "SELECT event_name FROM simgrid_events WHERE event_id=?", (int(event),)
+                "SELECT event_name,start_time FROM simgrid_events WHERE event_id=?", (int(event),)
             ) as cursor:
                 row = await cursor.fetchone()
             async def complete(click, configured_rounds):
@@ -1299,7 +1308,8 @@ class SimGrid(commands.Cog):
                     await self.bot.database._conn.rollback()
                     await click.followup.send(f"Could not save round weather: {error}", ephemeral=True)
             wizard = EventWizard(self, interaction.user.id, drafts,
-                                 {"kind": "import", "name": row[0] if row else f"Event {event}"}, complete)
+                                 {"kind": "import", "name": row[0] if row else f"Event {event}",
+                                  "start_time": row[1] if row else DEFAULT_TOD}, complete)
             await interaction.followup.send(embed=wizard.embed(), view=wizard, ephemeral=True)
         except (SimGridError, ValueError, TypeError, KeyError, AttributeError) as error:
             await interaction.followup.send(f"Could not load the rounds: {error}", ephemeral=True)

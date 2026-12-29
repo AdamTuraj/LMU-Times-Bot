@@ -48,7 +48,7 @@ NOT EXISTS (
 """
 
 
-def _single_simgrid_weather(raw):
+def _single_simgrid_weather(raw, fallback_tod=720):
     """Read the first valid legacy weather entry without rewriting saved data."""
     try:
         phases = json.loads(raw)
@@ -57,13 +57,19 @@ def _single_simgrid_weather(raw):
         weather = phases[0]
         temperature, rain = weather.get("temperature"), weather.get("rain")
         condition, grip = weather.get("condition"), weather.get("grip_level")
+        tod = weather.get("tod", fallback_tod)
+        realroad_wet = weather.get("realroad_wet", weather.get("water_depth", 0))
         if (any(isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
                 for value in (temperature, rain))
                 or not -20 <= temperature <= 60 or not 0 <= rain <= 100
                 or type(condition) is not int or condition not in range(11)
-                or type(grip) is not int or grip not in range(6)):
+                or type(grip) is not int or grip not in range(6)
+                or type(tod) is not int or not 0 <= tod < 24 * 60
+                or type(realroad_wet) is not int or realroad_wet not in range(6)):
             return None
-        return weather
+        normalized = {**weather, "tod": tod, "realroad_wet": realroad_wet}
+        normalized.pop("water_depth", None)
+        return normalized
     except (TypeError, ValueError):
         return None
 
@@ -485,12 +491,12 @@ class Database:
             events = []
             for row in rows:
                 try:
-                    weather = _single_simgrid_weather(row[5])
+                    weather = _single_simgrid_weather(row[5], row[6])
                     if weather is None:
                         continue
                     events.append({"event_id": row[0], "event_name": row[1], "race_id": row[2], "track": row[3],
                                    "classes": json.loads(row[4]), "weather": weather,
-                                   "weather_phases": [weather], "tod": row[6],
+                                   "weather_phases": [weather], "tod": weather["tod"],
                                    "fixed_setup": bool(row[7]), "preferred_car": row[8]})
                 except (TypeError, ValueError):
                     logger.warning("Skipping SimGrid event %s with invalid settings", row[0])

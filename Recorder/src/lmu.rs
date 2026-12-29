@@ -5,6 +5,14 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 
 const NODES: [&str; 5] = ["START", "NODE_25", "NODE_50", "NODE_75", "FINISH"];
+const REALROAD_WET_LABELS: [&str; 6] = [
+    "Dry",
+    "Damp",
+    "Slightly wet",
+    "Wet",
+    "Very wet",
+    "Extremely wet",
+];
 const WEATHER_FIELDS: [&str; 6] = [
     "WNV_TEMPERATURE",
     "WNV_SKY",
@@ -140,6 +148,51 @@ impl LmuClient {
         Ok(())
     }
 
+    fn set_realroad_wet(&self, target: i64) -> Result<(), String> {
+        if target < 0 {
+            return Err("Invalid real-road wetness setting".into());
+        }
+        let target_label = REALROAD_WET_LABELS
+            .get(target as usize)
+            .ok_or("Invalid real-road wetness setting")?;
+
+        for _ in 0..8 {
+            let settings = self.get("rest/sessions")?;
+            let current_label = settings
+                .get("SESSSET_pract1_realroad_wet")
+                .and_then(|setting| setting.get("stringValue"))
+                .and_then(Value::as_str)
+                .ok_or("Current real-road wetness label not found")?;
+            if current_label.eq_ignore_ascii_case(target_label) {
+                return Ok(());
+            }
+
+            let current_position = if current_label.eq_ignore_ascii_case("Default") {
+                -1
+            } else {
+                REALROAD_WET_LABELS
+                    .iter()
+                    .position(|label| current_label.eq_ignore_ascii_case(label))
+                    .map(|position| position as i64)
+                    .ok_or_else(|| format!("Unknown LMU real-road wetness label: {current_label}"))?
+            };
+            let step = if target > current_position { 1 } else { -1 };
+            let response = self.post_json(
+                "rest/sessions/settings",
+                &json!({"sessionSetting": "SESSSET_pract1_realroad_wet", "value": step}),
+            )?;
+            let updated_label = response
+                .get("stringValue")
+                .and_then(Value::as_str)
+                .ok_or("LMU did not return an updated real-road wetness label")?;
+            if updated_label.eq_ignore_ascii_case(current_label) {
+                return Err(format!("LMU could not move real-road wetness toward {target_label}"));
+            }
+        }
+
+        Err(format!("LMU real-road wetness did not reach {target_label}"))
+    }
+
     fn set_weather(&self, weather: &Value) -> Result<(), String> {
         let before = self.get("rest/sessions/weather")?;
         if !before.is_object() {
@@ -239,6 +292,13 @@ impl LmuClient {
                 integer(&grip).ok_or("Invalid grip level")?,
             )?;
         }
+        let realroad_wet = integer(&first(
+            &weather,
+            &["realroad_wet", "water_depth", "RealRoadWet"],
+            json!(0),
+        ))
+        .ok_or("Invalid real-road wetness setting")?;
+        self.set_realroad_wet(realroad_wet)?;
         self.set_weather(&weather)?;
         let mut preset: Value = serde_json::from_str(include_str!(
             "../templates/session_preset_generation_template.json"
@@ -333,6 +393,13 @@ fn apply_weather(preset: &mut Value, weather: &Value, tod: i64) -> Result<(), &'
     } else {
         Some(integer(&grip_value).ok_or("Invalid grip level")?)
     };
+    integer(&first(
+        weather,
+        &["realroad_wet", "water_depth", "RealRoadWet"],
+        json!(0),
+    ))
+    .filter(|level| (0..REALROAD_WET_LABELS.len() as i64).contains(level))
+    .ok_or("Invalid real-road wetness setting")?;
     let realroad = match grip {
         Some(0) => Some("green"),
         Some(1) => Some("natural"),
