@@ -636,8 +636,7 @@ class SimGrid(commands.Cog):
         if channel is None:
             raise SimGridError("Announcement channel is unavailable")
         classes = json.loads(classes_json)
-        embed = discord.Embed(title=str(event_name or detail.get("name") or "Event")[:256],
-                              description="Session information and current best times.", color=0x3498db)
+        embed = discord.Embed(title=str(event_name or detail.get("name") or "Event")[:256], color=0x3498db)
         embed.add_field(name="Track", value=str((race.get("track") or {}).get("name") or "Unknown"), inline=False)
         embed.add_field(name="Classes", value="\n".join(f"• {item.name.replace('_', ' ')}" for item in Classes if item.value in classes) or "Not configured", inline=False)
         weather_text = "Not configured. A manager can use `/event edit` for this event."
@@ -657,19 +656,8 @@ class SimGrid(commands.Cog):
                 pass
         if weather_json and not weather_ready:
             weather_text += "\nWaiting for a manager to mark the weather ready."
-        embed.add_field(name="Weather", value=weather_text[:1024], inline=False)
+        embed.add_field(name="Session info", value=weather_text[:1024], inline=False)
         embed.add_field(name="Session", value=f"Start: {start_time // 60:02d}:{start_time % 60:02d}\nFixed setup: {'Yes' if fixed_setup else 'No'}", inline=False)
-        async with self.bot.database._conn.execute(
-            "SELECT class, driver_name, lap_time FROM simgrid_laps WHERE event_id=? AND race_id=? ORDER BY class,lap_time",
-            (event_id, race["id"])
-        ) as cursor:
-            laps = await cursor.fetchall()
-        best = {}
-        for car_class, driver, lap in laps:
-            best.setdefault(car_class, (driver, lap))
-        best_text = "\n".join(f"• {key}: {name} — {int(lap // 60)}:{lap % 60:06.3f}"
-                              for key, (name, lap) in best.items())
-        embed.add_field(name="Best times", value=best_text[:1024] or "No laps recorded yet.", inline=False)
         try:
             if message_id:
                 try:
