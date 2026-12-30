@@ -945,6 +945,112 @@ class SimGrid(commands.Cog):
             view=EditMenu(self, int(event), interaction.user.id), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
+    @group.command(name="info", description="Show all saved configuration for an event")
+    @app_commands.guild_only()
+    @app_commands.autocomplete(event=_imported_event_autocomplete)
+    async def info(self, interaction: discord.Interaction, event: str):
+        if not event.lstrip("-").isdecimal() or not await self._can_manage_event(interaction, int(event)):
+            await interaction.response.send_message("You cannot view this event.", ephemeral=True)
+            return
+
+        event_id = int(event)
+        conn = self.bot.database._conn
+        async with conn.execute(
+            "SELECT event_name,command_channel,announcement_channel,announcement_message,active_race_id,active_track,"
+            "classes_json,eligible_cars_json,fixed_setup,start_time,weather_json,weather_ready,enabled,last_error "
+            "FROM simgrid_events WHERE event_id=?", (event_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if not row:
+            await interaction.response.send_message("That event no longer exists.", ephemeral=True)
+            return
+
+        (name, command_channel, announcement_channel, announcement_message, active_race, active_track,
+         classes_json, eligible_cars_json, fixed_setup, start_time, weather_json, weather_ready, enabled, last_error) = row
+        manual = await get_manual(conn, event_id)
+        channel = lambda channel_id: f"<#{channel_id}>" if channel_id else "Not set"
+        classes = json.loads(classes_json or "[]")
+        if manual:
+            class_names = [Classes(value).name.replace("_", " ") for value in classes]
+        else:
+            class_names = [str(value) for value in classes]
+
+        embed = discord.Embed(title=f"Event configuration · {name}", color=discord.Color.blurple())
+        embed.add_field(name="Event", value=f"ID: `{event_id}`\nType: {'Manual' if manual else 'SimGrid'}\nStatus: {'Enabled' if enabled else 'Disabled'}\nAnnouncement message: `{announcement_message or 'None'}`", inline=True)
+        embed.add_field(name="Channels", value=f"Event: {channel(command_channel)}\nAnnouncements: {channel(announcement_channel)}", inline=True)
+        embed.add_field(name="Session", value=f"Start time: {f'{start_time // 60:02d}:{start_time % 60:02d}' if start_time is not None else 'Not set'}\nFixed setup: {'Yes' if fixed_setup else 'No'}\nActive round: {active_race or 'None'} · {active_track or 'No track'}\nWeather ready: {'Yes' if weather_ready else 'No'}", inline=False)
+        embed.add_field(name="Allowed classes", value=", ".join(class_names) or "None configured", inline=False)
+        if eligible_cars_json:
+            try:
+                eligible_cars = json.loads(eligible_cars_json)
+            except (TypeError, json.JSONDecodeError):
+                eligible_cars = eligible_cars_json
+            cars_text = ", ".join(map(str, eligible_cars)) if isinstance(eligible_cars, list) else str(eligible_cars)
+            embed.add_field(name="Eligible cars", value=cars_text[:1024] or "None configured", inline=False)
+
+        if manual:
+            zone = manual["timezone_name"] or "UTC"
+            end = f"<t:{manual['end_time']}:F> ({zone})" if manual["end_time"] is not None else "No end date"
+            override = f"Round {manual['override_race_id']}" if manual["override_race_id"] is not None else "None"
+            embed.add_field(name="Manual series", value=(
+                f"Scheduled: {'Yes' if manual['scheduled'] else 'No'}\nTimezone: {zone}\nEnd: {end}\n"
+                f"Finished: {'Yes' if manual['finished'] else 'No'}\nRound override: {override}"
+            ), inline=False)
+            round_lines = []
+            for round_info in manual["rounds"]:
+                starts = f"<t:{round_info['starts_at']}:F> ({zone})" if round_info["starts_at"] is not None else "No start time"
+                weather = round_info["weather_json"] or "Not configured"
+                if len(weather) > 220:
+                    weather = weather[:217] + "..."
+                round_lines.append(f"**Round {round_info['race_id']} · {round_info['track']}**\nStarts: {starts}\nWeather: `{weather}`")
+            round_groups = []
+            current_group = ""
+            for line in round_lines or ["No rounds configured"]:
+                addition = ("\n\n" if current_group else "") + line
+                if len(current_group) + len(addition) > 950:
+                    round_groups.append(current_group)
+                    current_group = line
+                else:
+                    current_group += addition
+            if current_group:
+                round_groups.append(current_group)
+            for index, group_text in enumerate(round_groups[:12]):
+                embed.add_field(name="Rounds and weather" if index == 0 else "Rounds and weather (continued)",
+                                value=group_text, inline=False)
+            if len(round_groups) > 12:
+                embed.add_field(name="Rounds and weather", value=f"Additional rounds omitted from this summary: {len(round_lines) - sum(group.count('**Round ') for group in round_groups[:12])}", inline=False)
+        else:
+            async with conn.execute(
+                "SELECT race_id,weather_json FROM simgrid_round_weather WHERE event_id=? ORDER BY race_id", (event_id,)
+            ) as cursor:
+                configured_weather = await cursor.fetchall()
+            if configured_weather:
+                weather_lines = []
+                for race_id, saved_weather in configured_weather:
+                    summary = saved_weather if len(saved_weather) <= 180 else saved_weather[:177] + "..."
+                    weather_lines.append(f"Round `{race_id}`: `{summary}`")
+                embed.add_field(name="Saved round weather", value="\n".join(weather_lines)[:1024], inline=False)
+            elif weather_json:
+                summary = weather_json if len(weather_json) <= 900 else weather_json[:897] + "..."
+                embed.add_field(name="Session weather", value=f"```json\n{summary}\n```", inline=False)
+
+        async with conn.execute(
+            "SELECT championship_class_id,color FROM simgrid_class_colors WHERE event_id=? ORDER BY championship_class_id", (event_id,)
+        ) as cursor:
+            class_colors = await cursor.fetchall()
+        async with conn.execute(
+            "SELECT car_class,color FROM simgrid_car_class_colors WHERE event_id=? ORDER BY car_class", (event_id,)
+        ) as cursor:
+            car_colors = await cursor.fetchall()
+        color_lines = [f"Class `{class_id}`: `{color}`" for class_id, color in class_colors]
+        color_lines.extend(f"{car_class}: `{color}`" for car_class, color in car_colors)
+        if color_lines:
+            embed.add_field(name="Custom class colors", value="\n".join(color_lines)[:1024], inline=False)
+        if last_error:
+            embed.add_field(name="Last error", value=str(last_error)[:1024], inline=False)
+
+        await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     @group.command(name="status", description="Enable or disable an event")
     @app_commands.guild_only()
     @app_commands.autocomplete(event=_imported_event_autocomplete)

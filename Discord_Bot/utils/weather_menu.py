@@ -389,7 +389,7 @@ class DraftColorMenu(discord.ui.View):
         await interaction.response.send_message("You cannot edit this draft.", ephemeral=True)
         return False
 
-    @discord.ui.button(label="Next", style=discord.ButtonStyle.success, row=2)
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, row=2)
     async def continue_to_weather(self, interaction, button):
         await interaction.response.edit_message(content=None, embed=self.wizard.embed(), view=self.wizard)
 
@@ -532,7 +532,7 @@ class EventWizard(discord.ui.View):
             else:
                 self._button("Edit weather", self.edit_round, 1, discord.ButtonStyle.primary)
             if self.draft["kind"] == "manual" and not self.editing:
-                self._button("Add round", self.add_round, 2, discord.ButtonStyle.secondary)
+                self._button("Add round", self.add_round, 2, discord.ButtonStyle.primary)
             last = self.index == len(self.rounds) - 1
             if last:
                 final_label = "Import event" if self.draft["kind"] == "import" else "Create event"
